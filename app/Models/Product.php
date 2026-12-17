@@ -2,42 +2,54 @@
 
 namespace App\Models;
 
+use App\Enums\ProductType;
+use App\Enums\StockStatus;
+use Database\Factories\ProductFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Carbon;
-use InvalidArgumentException;
+use Illuminate\Support\Facades\Storage;
 
 /**
  * @property int $id
- * @property string $sku
- * @property string|null $barcode
- * @property string $name
- * @property float $purchase_price
- * @property float $selling_price
- * @property int $stock_qty
- * @property int $min_stock_alert
  * @property int $category_id
- * @property int $unit_id
+ * @property string $name
+ * @property ProductType $product_type
+ * @property string|null $plant_size
+ * @property string|null $growing_medium
+ * @property string|null $care_guide
+ * @property string $price
+ * @property int $stock
+ * @property int $low_stock_threshold
+ * @property string|null $description
+ * @property string|null $image
+ * @property bool $is_active
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  * @property-read Category $category
- * @property-read Unit $unit
+ * @property-read StockStatus $stock_status
+ * @property-read string|null $image_url
  */
 #[Fillable([
-    'sku',
-    'barcode',
-    'name',
-    'purchase_price',
-    'selling_price',
-    'stock_qty',
-    'min_stock_alert',
     'category_id',
-    'unit_id',
+    'name',
+    'product_type',
+    'plant_size',
+    'growing_medium',
+    'care_guide',
+    'price',
+    'stock',
+    'low_stock_threshold',
+    'description',
+    'image',
+    'is_active',
 ])]
 class Product extends Model
 {
+    /** @use HasFactory<ProductFactory> */
     use HasFactory;
 
     /**
@@ -48,17 +60,19 @@ class Product extends Model
     protected function casts(): array
     {
         return [
-            'purchase_price' => 'decimal:2',
-            'selling_price' => 'decimal:2',
-            'stock_qty' => 'integer',
-            'min_stock_alert' => 'integer',
             'category_id' => 'integer',
-            'unit_id' => 'integer',
+            'product_type' => ProductType::class,
+            'price' => 'decimal:2',
+            'stock' => 'integer',
+            'low_stock_threshold' => 'integer',
+            'is_active' => 'boolean',
         ];
     }
 
     /**
      * Get the category that owns the product.
+     *
+     * @return BelongsTo<Category, $this>
      */
     public function category(): BelongsTo
     {
@@ -66,34 +80,31 @@ class Product extends Model
     }
 
     /**
-     * Get the unit that owns the product.
+     * Derive stock status from current stock and low-stock threshold.
+     *
+     * @return Attribute<StockStatus, never>
      */
-    public function unit(): BelongsTo
+    protected function stockStatus(): Attribute
     {
-        return $this->belongsTo(Unit::class);
+        return Attribute::make(
+            get: fn(): StockStatus => StockStatus::fromStock(
+                (int) $this->stock,
+                (int) $this->low_stock_threshold,
+            ),
+        );
     }
 
     /**
-     * Adjust product stock quantity by delta.
+     * Resolve public URL for the uploaded product image.
+     *
+     * @return Attribute<string|null, never>
      */
-    public function adjustStock(int $delta): void
+    protected function imageUrl(): Attribute
     {
-        $newStock = $this->stock_qty + $delta;
-
-        if ($newStock < 0) {
-            throw new InvalidArgumentException('Stok produk tidak mencukupi untuk dikurangi.');
-        }
-
-        $this->update([
-            'stock_qty' => $newStock,
-        ]);
-    }
-
-    /**
-     * Determine whether the product stock is at or below minimum alert level.
-     */
-    public function isLowStock(): bool
-    {
-        return $this->stock_qty <= $this->min_stock_alert;
+        return Attribute::make(
+            get: fn(): ?string => filled($this->image)
+                ? Storage::disk('public')->url($this->image)
+                : null,
+        );
     }
 }

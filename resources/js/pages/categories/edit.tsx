@@ -1,80 +1,163 @@
 import { Head, Link, useForm } from "@inertiajs/react";
-import { Input } from "@/components/ui/input";
+import { ArrowLeft, Eye, Loader2, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ArrowLeft, Save } from "lucide-react";
-
-type Category = {
-    id: number;
-    name: string;
-};
+import {
+    Card,
+    CardContent,
+    CardDescription,
+    CardFooter,
+    CardHeader,
+    CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import type { CategoryEditData, CategoryFormData } from "@/types/catalog";
 
 interface Props {
-    category: Category;
+    category: CategoryEditData;
+    index_url: string;
+    show_url: string;
+    update_url: string;
 }
 
-export default function CategoriesEdit({ category }: Props) {
-    const { data, setData, put, processing, errors } = useForm({
-        name: category.name || "",
-    });
+export default function CategoriesEdit({
+    category,
+    index_url,
+    show_url,
+    update_url,
+}: Props) {
+    const { data, setData, put, processing, errors } =
+        useForm<CategoryFormData>({
+            name: category.name ?? "",
+            description: category.description ?? "",
+        });
 
-    const handleSubmit = (e: React.FormEvent) => {
+    const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
         e.preventDefault();
-        put(`/categories/${category.id}`);
+        put(update_url);
     };
 
     return (
         <>
-            <Head title="Edit - Category Management" />
+            <Head title="Edit Kategori - Manajemen Kategori" />
+
             <div className="flex h-full flex-1 flex-col gap-4 overflow-x-auto rounded-xl p-4">
-                <div className="relative min-h-[100vh] flex-1 overflow-hidden rounded-xl border border-sidebar-border/70 p-6 md:min-h-min dark:border-sidebar-border">
-                    {/* Header Layout */}
-                    <div className="mb-6 flex items-center justify-between border-b border-sidebar-border/70 pb-4 dark:border-sidebar-border">
-                        <div>
-                            <h2 className="text-lg font-semibold">
+                <Card className="border-sidebar-border/70 dark:border-sidebar-border">
+                    <CardHeader className="flex flex-col gap-3 border-b border-sidebar-border/70 sm:flex-row sm:items-center sm:justify-between dark:border-sidebar-border">
+                        <div className="space-y-1">
+                            <CardTitle className="text-lg">
                                 Edit Kategori
-                            </h2>
-                            <p className="text-sm text-muted-foreground">
-                                Perbarui informasi data kategori di bawah ini.
-                            </p>
+                            </CardTitle>
+                            <CardDescription>
+                                Perbarui informasi kategori di bawah ini.
+                            </CardDescription>
                         </div>
-                        <Link
-                            href={"/categories"}
-                            className="inline-flex shrink-0 items-center justify-center rounded-md border border-input bg-background px-4 py-2 text-sm font-medium shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground"
-                        >
-                            <ArrowLeft className="mr-2 h-4 w-4" />
-                            Kembali
-                        </Link>
-                    </div>
-
-                    {/* Form Edit */}
-                    <form onSubmit={handleSubmit} className="space-y-4">
-                        {/* Field Name */}
-                        <div className="space-y-1.5">
-                            <label className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70">
-                                Nama Kategori
-                            </label>
-                            <Input
-                                type="text"
-                                placeholder="Masukkan nama kategori..."
-                                value={data.name}
-                                onChange={(e) => setData("name", e.target.value)}
-                            />
-                            {errors.name && (
-                                <p className="text-xs text-destructive">
-                                    {errors.name}
-                                </p>
-                            )}
-                        </div>
-
-                        {/* Action Buttons */}
-                        <div className="flex items-center gap-2 pt-2">
-                            <Button type="submit" disabled={processing}>
-                                <Save className="mr-2 h-4 w-4" />
-                                {processing ? "Memperbarui..." : "Simpan"}
+                        <div className="flex shrink-0 items-center gap-2">
+                            <Button variant="ghost" asChild>
+                                <Link href={show_url}>
+                                    <Eye className="mr-2 h-4 w-4" />
+                                    Lihat Detail
+                                </Link>
+                            </Button>
+                            <Button variant="outline" asChild>
+                                <Link href={index_url}>
+                                    <ArrowLeft className="mr-2 h-4 w-4" />
+                                    Kembali
+                                </Link>
                             </Button>
                         </div>
+                    </CardHeader>
+
+                    <form onSubmit={handleSubmit}>
+                        <CardContent className="space-y-4 pt-6">
+                            {/* Nama Kategori */}
+                            <div className="space-y-1.5">
+                                <Label htmlFor="name">Nama Kategori</Label>
+                                <Input
+                                    id="name"
+                                    type="text"
+                                    placeholder="Masukkan nama kategori..."
+                                    value={data.name}
+                                    onChange={(e) =>
+                                        setData("name", e.target.value)
+                                    }
+                                    aria-invalid={Boolean(errors.name)}
+                                />
+                                {errors.name && (
+                                    <p className="text-xs text-destructive">
+                                        {errors.name}
+                                    </p>
+                                )}
+                            </div>
+
+                            {/* Slug saat ini (otomatis, hanya baca) */}
+                            <div className="space-y-1.5">
+                                <Label htmlFor="slug-preview">
+                                    Slug Saat Ini
+                                </Label>
+                                <Input
+                                    id="slug-preview"
+                                    type="text"
+                                    value={category.slug}
+                                    readOnly
+                                    disabled
+                                    className="font-mono text-xs"
+                                />
+                                <p className="text-xs text-muted-foreground">
+                                    Slug akan diperbarui otomatis jika nama
+                                    kategori diubah.
+                                </p>
+                            </div>
+
+                            {/* Deskripsi */}
+                            <div className="space-y-1.5">
+                                <Label htmlFor="description">
+                                    Deskripsi{" "}
+                                    <span className="font-normal text-muted-foreground">
+                                        (Opsional)
+                                    </span>
+                                </Label>
+                                <Textarea
+                                    id="description"
+                                    rows={4}
+                                    placeholder="Masukkan penjelasan singkat mengenai kategori ini..."
+                                    value={data.description}
+                                    onChange={(e) =>
+                                        setData("description", e.target.value)
+                                    }
+                                    aria-invalid={Boolean(errors.description)}
+                                />
+                                {errors.description && (
+                                    <p className="text-xs text-destructive">
+                                        {errors.description}
+                                    </p>
+                                )}
+                            </div>
+                        </CardContent>
+
+                        <CardFooter className="flex items-center gap-2 border-t border-sidebar-border/70 pt-4 dark:border-sidebar-border">
+                            <Button type="submit" disabled={processing}>
+                                {processing ? (
+                                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                                ) : (
+                                    <Save className="mr-2 h-4 w-4" />
+                                )}
+                                {processing
+                                    ? "Memperbarui..."
+                                    : "Simpan Perubahan"}
+                            </Button>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                asChild
+                                disabled={processing}
+                            >
+                                <Link href={index_url}>Batal</Link>
+                            </Button>
+                        </CardFooter>
                     </form>
-                </div>
+                </Card>
             </div>
         </>
     );
@@ -83,7 +166,7 @@ export default function CategoriesEdit({ category }: Props) {
 CategoriesEdit.layout = {
     breadcrumbs: [
         {
-            title: "Category Management",
+            title: "Manajemen Kategori",
             href: "/categories",
         },
         {

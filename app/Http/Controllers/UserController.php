@@ -2,93 +2,138 @@
 
 namespace App\Http\Controllers;
 
+use App\Enums\UserRole;
 use App\Models\User;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Validation\Rule;
-use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
+use Inertia\Response;
 
 class UserController extends Controller
 {
     /**
      * Display a listing of the resource.
      */
-    public function index(Request $request)
+    public function index(Request $request): Response
     {
-        $search = $request->search;
+        Gate::authorize('viewAny', User::class);
+
+        $search = trim($request->string('search')->toString());
+        $roleFilter = $request->string('role')->toString();
+        $validRoleFilter = ($roleFilter !== '' && $roleFilter !== 'all' && UserRole::tryFrom($roleFilter) !== null)
+            ? $roleFilter
+            : 'all';
+
+        $isActiveRaw = $request->query('is_active');
+        $isActiveBoolean = match ($isActiveRaw) {
+            '1', 'true', true => true,
+            '0', 'false', false => false,
+            default => null,
+        };
+        $isActiveFilter = $isActiveBoolean === null ? 'all' : ($isActiveBoolean ? '1' : '0');
+
+        $currentUserId = $request->user()?->id;
+
         $users = User::query()
-            ->when($search, function ($query) use ($search) {
-                $query->where('name', 'like', "%{$search}%")
-                    ->orWhere('email', 'like', "%{$search}%");
+            ->when($search !== '', function (Builder $query) use ($search): void {
+                $query->where(function (Builder $subQuery) use ($search): void {
+                    $subQuery->where('name', 'like', "%{$search}%")
+                        ->orWhere('email', 'like', "%{$search}%")
+                        ->orWhere('phone', 'like', "%{$search}%");
+                });
             })
-            ->latest()->paginate(10)->withQueryString();
+            ->when($validRoleFilter !== 'all', function (Builder $query) use ($validRoleFilter): void {
+                $query->where('role', $validRoleFilter);
+            })
+            ->when($isActiveBoolean !== null, function (Builder $query) use ($isActiveBoolean): void {
+                $query->where('is_active', $isActiveBoolean);
+            })
+            ->latest()
+            ->paginate(10)
+            ->withQueryString();
 
         return Inertia::render('users/index', [
-            "users" => $users->through(fn($user) => [
+            'users' => $users->through(fn(User $user): array => [
                 'id' => $user->id,
                 'name' => $user->name,
                 'email' => $user->email,
-                'role' => $user->role,
+                'role' => $user->role->value,
+                'role_label' => $user->role->label(),
+                'phone' => $user->phone,
+                'is_active' => (bool) $user->is_active,
+                'is_self' => $currentUserId !== null && $user->id === $currentUserId,
+                'created_at' => $user->created_at?->toISOString(),
+                's_url' => route('users.show', $user->id),
                 'e_url' => route('users.edit', $user->id),
-                'd_url' => route('users.destroy', $user->id)
+                'd_url' => route('users.destroy', $user->id),
             ]),
-            "c_url" => route('users.create'),
+            'roleOptions' => UserRole::options(),
+            'index_url' => route('users.index'),
+            'c_url' => route('users.create'),
+            'b_url' => route('users.bulk-delete'),
             'filters' => [
-                'search' => $search
-            ]
+                'search' => $search,
+                'role' => $validRoleFilter,
+                'is_active' => $isActiveFilter,
+            ],
         ]);
     }
 
     /**
      * Show the form for creating a new resource.
      */
-    public function create()
+    public function create(): Response
     {
-        return Inertia::render('users/create');
+        Gate::authorize('create', User::class);
+
+        return Inertia::render('users/create', [
+            'roleOptions' => UserRole::options(),
+            'index_url' => route('users.index'),
+            'store_url' => route('users.store'),
+        ]);
     }
 
     /**
-     * Display the specified resource.
+     * Store a newly created resource in storage.
      */
-    public function store(Request $request)
+    public function store(Request $request): RedirectResponse
     {
-        // 1. Validasi Input
+        Gate::authorize('create', User::class);
+
         $validated = $request->validate([
-            'name'     => ['required', 'string', 'max:255'],
-            'email'    => ['required', 'string', 'email', 'max:255', 'unique:users,email'],
+            'name' => ['required', 'string', 'max:255'],
+            'email' => ['required', 'string', 'email', 'max:255', 'unique:users,email'],
             'password' => ['required', 'string', 'min:8'],
-            'role'     => [
-                'required',
-                'string',
-                Rule::in([
-                    'administrator',
-                    'manager',
-                    'customer',
-                    'cashier',
-                    'finance',
-                    'leader'
-                ])
-            ],
-        ]);
+            'role' => ['required', 'string', Rule::enum(UserRole::class)],
+            'phone' => ['nullable', 'string', 'max:30'],
+            'address' => ['nullable', 'string', 'max:1000'],
+            'is_active' => ['sometimes', 'boolean'],
+        ], $this->validationMessages());
 
         try {
-            // 2. Simpan Data User Baru
             User::create([
-                'name'     => $validated['name'],
-                'email'    => $validated['email'],
-                'password' => Hash::make($validated['password']),
-                'role'     => $validated['role'],
+                'name' => $validated['name'],
+                'email' => $validated['email'],
+                'password' => $validated['password'],
+                'role' => $validated['role'],
+                'phone' => $validated['phone'] ?? null,
+                'address' => $validated['address'] ?? null,
+                'is_active' => array_key_exists('is_active', $validated)
+                    ? (bool) $validated['is_active']
+                    : true,
             ]);
 
-            // 3. Redirect ke Halaman Index dengan Flash Message Sukses
-            return redirect()->route('users.index')
+            return redirect()
+                ->route('users.index')
                 ->with('success', 'User berhasil ditambahkan.');
         } catch (\Throwable $e) {
-            // Log error untuk kebutuhan debugging server
             Log::error('Gagal menambahkan user: ' . $e->getMessage());
 
-            // Return back dengan error message jika terjadi kegagalan database
             return back()
                 ->withInput()
                 ->with('error', 'Terjadi kesalahan saat menyimpan data user.');
@@ -96,59 +141,94 @@ class UserController extends Controller
     }
 
     /**
+     * Display the specified resource.
+     */
+    public function show(Request $request, User $user): Response
+    {
+        Gate::authorize('view', $user);
+
+        return Inertia::render('users/show', [
+            'user' => [
+                'id' => $user->id,
+                'name' => $user->name,
+                'email' => $user->email,
+                'role' => $user->role->value,
+                'role_label' => $user->role->label(),
+                'phone' => $user->phone,
+                'address' => $user->address,
+                'is_active' => (bool) $user->is_active,
+                'is_self' => $request->user()?->id === $user->id,
+                'email_verified_at' => $user->email_verified_at?->toISOString(),
+                'created_at' => $user->created_at?->toISOString(),
+                'updated_at' => $user->updated_at?->toISOString(),
+            ],
+            'index_url' => route('users.index'),
+            'e_url' => route('users.edit', $user->id),
+            'd_url' => route('users.destroy', $user->id),
+        ]);
+    }
+
+    /**
      * Show the form for editing the specified resource.
      */
-    public function edit(User $user)
+    public function edit(User $user): Response
     {
+        Gate::authorize('update', $user);
+
         return Inertia::render('users/edit', [
-            'user' => $user
+            'user' => [
+                'id' => $user->id,
+                'name' => $user->name,
+                'email' => $user->email,
+                'role' => $user->role->value,
+                'phone' => $user->phone,
+                'address' => $user->address,
+                'is_active' => (bool) $user->is_active,
+            ],
+            'roleOptions' => UserRole::options(),
+            'index_url' => route('users.index'),
+            'show_url' => route('users.show', $user->id),
+            'update_url' => route('users.update', $user->id),
         ]);
     }
 
     /**
      * Update the specified resource in storage.
      */
-    public function update(Request $request, User $user)
+    public function update(Request $request, User $user): RedirectResponse
     {
-        // 1. Validasi Input
+        Gate::authorize('update', $user);
+
         $validated = $request->validate([
-            'name'     => ['required', 'string', 'max:255'],
-            'email'    => ['required', 'string', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user->id)],
-            'password' => ['nullable', 'string', 'min:8'], // Password opsional saat update
-            'role'     => [
-                'required',
-                'string',
-                Rule::in([
-                    'administrator',
-                    'manager',
-                    'customer',
-                    'cashier',
-                    'finance',
-                    'leader'
-                ])
-            ],
-        ]);
+            'name' => ['required', 'string', 'max:255'],
+            'email' => ['required', 'string', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user->id)],
+            'password' => ['nullable', 'string', 'min:8'],
+            'role' => ['required', 'string', Rule::enum(UserRole::class)],
+            'phone' => ['nullable', 'string', 'max:30'],
+            'address' => ['nullable', 'string', 'max:1000'],
+            'is_active' => ['required', 'boolean'],
+        ], $this->validationMessages());
 
         try {
-            // 2. Siapkan data yang akan diupdate
             $updateData = [
-                'name'  => $validated['name'],
+                'name' => $validated['name'],
                 'email' => $validated['email'],
-                'role'  => $validated['role'],
+                'role' => $validated['role'],
+                'phone' => $validated['phone'] ?? null,
+                'address' => $validated['address'] ?? null,
+                'is_active' => (bool) $validated['is_active'],
             ];
 
-            // 3. Update password hanya jika diisi
-            if (!empty($validated['password'])) {
-                $updateData['password'] = Hash::make($validated['password']);
+            if (! empty($validated['password'])) {
+                $updateData['password'] = $validated['password'];
             }
 
             $user->update($updateData);
 
-            // 4. Redirect ke Halaman Index dengan Flash Message Sukses
-            return redirect()->route('users.index')
+            return redirect()
+                ->route('users.index')
                 ->with('success', 'Data user berhasil diperbarui.');
         } catch (\Throwable $e) {
-            // Log error untuk debugging
             Log::error('Gagal memperbarui user: ' . $e->getMessage());
 
             return back()
@@ -160,14 +240,102 @@ class UserController extends Controller
     /**
      * Remove the specified resource from storage.
      */
-    public function destroy(User $user)
+    public function destroy(Request $request, User $user): RedirectResponse
     {
-        $user->delete();
-        return redirect()
-            ->route('users.index')
-            ->with(
-                'success',
-                'User berhasil dihapus'
-            );
+        Gate::authorize('delete', $user);
+
+        if ($request->user()?->id === $user->id) {
+            return redirect()
+                ->route('users.index')
+                ->with('error', 'Anda tidak dapat menghapus akun Anda sendiri.');
+        }
+
+        try {
+            $user->delete();
+
+            return redirect()
+                ->route('users.index')
+                ->with('success', 'User berhasil dihapus.');
+        } catch (\Throwable $e) {
+            Log::error('Gagal menghapus user: ' . $e->getMessage());
+
+            return back()->with('error', 'Terjadi kesalahan saat menghapus data user.');
+        }
+    }
+
+    /**
+     * Remove multiple selected resources from storage.
+     */
+    public function bulkDelete(Request $request): RedirectResponse
+    {
+        Gate::authorize('bulkDelete', User::class);
+
+        $validated = $request->validate([
+            'ids' => ['required', 'array', 'min:1'],
+            'ids.*' => ['integer', 'distinct', 'exists:users,id'],
+        ], [
+            'ids.required' => 'Pilih minimal satu user untuk dihapus.',
+            'ids.array' => 'Format daftar user tidak valid.',
+            'ids.min' => 'Pilih minimal satu user untuk dihapus.',
+            'ids.*.integer' => 'ID user harus berupa angka.',
+            'ids.*.distinct' => 'Terdapat duplikasi ID user.',
+            'ids.*.exists' => 'Salah satu user yang dipilih tidak ditemukan.',
+        ]);
+
+        $currentUserId = $request->user()?->id;
+        $selectedIds = collect($validated['ids'])->map(fn(mixed $id): int => (int) $id);
+        $idsToDelete = $selectedIds
+            ->reject(fn(int $id): bool => $currentUserId !== null && $id === $currentUserId)
+            ->values();
+
+        if ($idsToDelete->isEmpty()) {
+            return redirect()
+                ->route('users.index')
+                ->with('error', 'Anda tidak dapat menghapus akun Anda sendiri.');
+        }
+
+        try {
+            $deletedCount = DB::transaction(function () use ($idsToDelete): int {
+                return User::query()->whereIn('id', $idsToDelete)->delete();
+            });
+
+            $skippedSelf = $selectedIds->count() !== $idsToDelete->count();
+            $message = $skippedSelf
+                ? "{$deletedCount} user berhasil dihapus. Akun Anda sendiri dilewati dan tidak dihapus."
+                : "{$deletedCount} user berhasil dihapus.";
+
+            return redirect()
+                ->route('users.index')
+                ->with('success', $message);
+        } catch (\Throwable $e) {
+            Log::error('Gagal menghapus beberapa user: ' . $e->getMessage());
+
+            return back()->with('error', 'Terjadi kesalahan saat menghapus data user terpilih.');
+        }
+    }
+
+    /**
+     * Pesan validasi berbahasa Indonesia untuk input form user.
+     *
+     * @return array<string, string>
+     */
+    private function validationMessages(): array
+    {
+        return [
+            'name.required' => 'Nama lengkap wajib diisi.',
+            'name.max' => 'Nama lengkap maksimal 255 karakter.',
+            'email.required' => 'Email wajib diisi.',
+            'email.email' => 'Format email tidak valid.',
+            'email.max' => 'Email maksimal 255 karakter.',
+            'email.unique' => 'Email sudah terdaftar.',
+            'password.required' => 'Password wajib diisi.',
+            'password.min' => 'Password minimal 8 karakter.',
+            'role.required' => 'Role wajib dipilih.',
+            'role.enum' => 'Role yang dipilih tidak valid.',
+            'phone.max' => 'Nomor telepon maksimal 30 karakter.',
+            'address.max' => 'Alamat maksimal 1000 karakter.',
+            'is_active.required' => 'Status aktif wajib ditentukan.',
+            'is_active.boolean' => 'Status aktif harus berupa boolean.',
+        ];
     }
 }
